@@ -1,5 +1,6 @@
 package com.nyora.linux
 
+import com.nyora.linux.bridge.CatalogEntry
 import kotlinx.coroutines.CancellationException
 import java.net.URI
 
@@ -14,6 +15,21 @@ object DataDrivenCatalogue {
             uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
         }
     }
+}
+
+internal fun onboardingInstalledSourceIds(
+    entries: List<CatalogEntry>,
+    selectedLanguages: Set<String>,
+    includeNsfw: Boolean,
+): List<String>? {
+    val eligible = entries.filter { includeNsfw || !it.isNsfw }
+    if (eligible.isEmpty()) return null
+
+    val languages = selectedLanguages.mapTo(mutableSetOf()) { it.lowercase() }
+    val matching = eligible.filter {
+        languages.isEmpty() || it.lang.lowercase() in languages
+    }
+    return (matching.ifEmpty { eligible }).map { it.id }
 }
 
 class CataloguePreferenceState(initialUrl: String) {

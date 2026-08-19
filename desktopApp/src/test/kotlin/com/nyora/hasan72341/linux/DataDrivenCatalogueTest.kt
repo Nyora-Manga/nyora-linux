@@ -1,5 +1,6 @@
 package com.nyora.linux
 
+import com.nyora.linux.bridge.CatalogEntry
 import com.nyora.linux.bridge.NyoraHttpClient
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,52 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DataDrivenCatalogueTest {
+    @Test
+    fun onboardingCannotSubmitWithoutEligibleCatalogueEntries() {
+        assertEquals(
+            null,
+            onboardingInstalledSourceIds(
+                entries = emptyList(),
+                selectedLanguages = emptySet(),
+                includeNsfw = false,
+            ),
+        )
+        assertEquals(
+            null,
+            onboardingInstalledSourceIds(
+                entries = listOf(catalogEntry("data:adult", "en", isNsfw = true)),
+                selectedLanguages = emptySet(),
+                includeNsfw = false,
+            ),
+        )
+    }
+
+    @Test
+    fun onboardingReturnsExactEligibleSourceSetWithLanguageFallback() {
+        val entries = listOf(
+            catalogEntry("data:english", "EN"),
+            catalogEntry("data:spanish", "es"),
+            catalogEntry("data:adult-english", "en", isNsfw = true),
+        )
+
+        assertEquals(
+            listOf("data:english"),
+            onboardingInstalledSourceIds(
+                entries = entries,
+                selectedLanguages = setOf("en"),
+                includeNsfw = false,
+            ),
+        )
+        assertEquals(
+            listOf("data:english", "data:spanish"),
+            onboardingInstalledSourceIds(
+                entries = entries,
+                selectedLanguages = setOf("fr"),
+                includeNsfw = false,
+            ),
+        )
+    }
+
     @Test
     fun invalidDraftDoesNotEnterAnUnrelatedPreferenceSnapshot() = runBlocking {
         val preferences = CataloguePreferenceState("https://example.com/accepted.json")
@@ -406,6 +453,17 @@ class DataDrivenCatalogueTest {
         persistUrl = { url -> preferences.persistAccepted(url, persistUrl) },
         reloadSources = {},
         reloadCatalogue = {},
+    )
+
+    private fun catalogEntry(id: String, lang: String, isNsfw: Boolean = false) = CatalogEntry(
+        id = id,
+        name = id,
+        lang = lang,
+        engine = "test",
+        contentType = "manga",
+        isBroken = false,
+        isInstalled = false,
+        isNsfw = isNsfw,
     )
 
     private data class CapturedRequest(val method: String, val path: String, val body: String)

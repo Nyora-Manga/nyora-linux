@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nyora.linux.AppState
 import com.nyora.linux.bridge.CatalogEntry
+import com.nyora.linux.onboardingInstalledSourceIds
 import com.nyora.linux.ui.theme.LocalNyoraAccent
 import com.nyora.linux.ui.theme.NyoraTokens
 import com.nyora.linux.ui.theme.glassCard
@@ -400,14 +401,10 @@ private fun PreferencesStage(
     val entries = state.catalogEntries
     val langOptions = remember(entries) { languageOptions(entries) }
 
-    // A source matches iff its language is selected (or no language filter is set)
-    // AND it passes the 18+ gate. Empty match ⇒ fall back to the 18+-only set so the
-    // shelf is never seeded empty.
-    fun matchedIds(): List<String> = entries
-        .filter { (selectedLangs.isEmpty() || selectedLangs.contains(it.lang.lowercase())) && (show18 || !it.isNsfw) }
-        .map { it.id }
-    val fallbackCount = entries.count { show18 || !it.isNsfw }
-    val addCount = matchedIds().size.takeIf { it > 0 } ?: fallbackCount
+    // A non-null value is the exact set the helper will install. Null keeps the CTA
+    // inert while the catalogue is unavailable or every entry is filtered out.
+    val onboardingIds = onboardingInstalledSourceIds(entries, selectedLangs.toSet(), show18)
+    val addCount = onboardingIds?.size ?: 0
 
     Column(
         modifier = Modifier.widthIn(max = 460.dp).fillMaxHeight().padding(40.dp)
@@ -553,16 +550,27 @@ private fun PreferencesStage(
         Spacer(Modifier.height(20.dp))
         Button(
             onClick = {
-                state.hideNsfwSources = !show18
-                state.persistSettings()
-                var ids = matchedIds()
-                if (ids.isEmpty()) ids = entries.filter { show18 || !it.isNsfw }.map { it.id }
-                state.seedSources(ids)
-                onDone()
+                onboardingIds?.let { ids ->
+                    state.hideNsfwSources = !show18
+                    state.persistSettings()
+                    state.seedSources(ids)
+                    onDone()
+                }
             },
+            enabled = onboardingIds != null && !state.catalogLoading,
             modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
-        ) { Text(cta, fontWeight = FontWeight.SemiBold, fontSize = 15.sp) }
+        ) {
+            Text(
+                when {
+                    state.catalogLoading -> "Loading sources…"
+                    onboardingIds == null -> "Sources unavailable"
+                    else -> cta
+                },
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+            )
+        }
         Spacer(Modifier.weight(1f))
     }
 }
