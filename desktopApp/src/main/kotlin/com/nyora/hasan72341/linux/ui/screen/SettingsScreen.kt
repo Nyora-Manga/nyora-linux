@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -176,7 +175,7 @@ private val SETTINGS_CATEGORIES = listOf(
     SettingsCategory("notifications", "Notifications",     "New chapter alerts",          Icons.Rounded.Notifications),
     SettingsCategory("downloads",     "Downloads",         "Concurrency & format",        Icons.Rounded.Download),
     SettingsCategory("sync",          "Nyora Sync",        "Account sync & restore",      Icons.Rounded.Cloud),
-    SettingsCategory("parsers",       "App Updates",       "Reader source components",    Icons.Rounded.Update),
+    SettingsCategory("catalogue",     "DataDriven Catalogue", "Source catalogue URL",       Icons.Rounded.Storage),
     SettingsCategory("network",       "Network",           "Proxy, DoH & mirrors",        Icons.Rounded.Cloud),
     SettingsCategory("tracker",       "Tracker",           "AniList sync",                Icons.Rounded.SyncAlt),
     SettingsCategory("backup",        "Backup & Restore",  "Export or import library",    Icons.Rounded.Storage),
@@ -693,8 +692,8 @@ private fun SettingsDetail(state: AppState, key: String, onBack: () -> Unit) {
         // (4d) CLOUD SYNC ─────────────────────────────────────────────────────────────────
         if (key == "sync") CloudSyncSection(state)
 
-        // (4e) PARSER UPDATES ─────────────────────────────────────────────────────────────
-        if (key == "parsers") ParserUpdatesSection(state)
+        // (4e) DATADRIVEN CATALOGUE ───────────────────────────────────────────────────────
+        if (key == "catalogue") DataDrivenCatalogueSection(state)
 
         // (5) PRIVACY ──────────────────────────────────────────────────────────────────────
         if (key == "privacy") SettingsSection(eyebrow = "Security", title = "Privacy", icon = Icons.Rounded.Lock) {
@@ -917,39 +916,46 @@ private fun CloudSyncSection(state: AppState) {
 }
 
 @Composable
-private fun ParserUpdatesSection(state: AppState) {
-    LaunchedEffect(Unit) { state.refreshOtaStatus() }
-    val status = state.otaStatus
-    val busy = state.otaBusy
-    val statusText = when {
-        status == null -> "Checking..."
-        status.isActive -> "OTA v${status.otaVersion} active"
-        else -> "Bundled v${status.bundledVersion}"
-    }
-    SettingsSection(eyebrow = "Parsers", title = "Parser Updates", icon = Icons.Rounded.Update) {
-        SettingsRow("Version") {
-            Text(
-                statusText,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = if (status?.isActive == true) LocalNyoraAccent.current.color else NyoraTokens.onSurfaceMuted,
-            )
-        }
-        HairlineDivider()
+private fun DataDrivenCatalogueSection(state: AppState) {
+    SettingsSection(eyebrow = "Sources", title = "DataDriven catalogue", icon = Icons.Rounded.Storage) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Button(onClick = { state.otaCheckNow() }, enabled = !busy) {
-                Text(if (busy) "Checking..." else "Check for Updates")
+            Text(
+                "Choose the HTTPS catalogue Nyora uses for DataDriven sources. Bundled sources stay available offline.",
+                style = MaterialTheme.typography.bodySmall,
+                color = NyoraTokens.onSurfaceMuted,
+            )
+            OutlinedTextField(
+                value = state.dataDrivenCatalogueUrl,
+                onValueChange = {
+                    state.dataDrivenCatalogueUrl = it
+                    state.catalogueError = null
+                },
+                label = { Text("Catalogue URL") },
+                singleLine = true,
+                enabled = !state.catalogueUpdating,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            state.catalogueError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
-            if (status?.isActive == true) {
-                Text(
-                    "Restart the app to apply newly downloaded parsers.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NyoraTokens.onSurfaceMuted,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.catalogueUpdating) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                }
+                Button(
+                    onClick = { state.applyDataDrivenCatalogue() },
+                    enabled = !state.catalogueUpdating,
+                ) {
+                    Text(if (state.catalogueUpdating) "Updating…" else "Update")
+                }
             }
         }
     }

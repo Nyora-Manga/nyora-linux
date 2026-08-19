@@ -138,7 +138,7 @@ fun CatalogSheet(state: AppState) {
                         decorationBox = { innerTextField ->
                             if (state.catalogSearch.isEmpty()) {
                                 Text(
-                                    "Search extensions...",
+                                    "Search sources...",
                                     color = NyoraTokens.onSurfaceFaint,
                                     fontSize = 15.sp,
                                 )
@@ -183,7 +183,7 @@ fun CatalogSheet(state: AppState) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        "No extensions found",
+                        "No sources found",
                         color = NyoraTokens.onSurfaceFaint,
                         style = MaterialTheme.typography.bodyLarge,
                     )

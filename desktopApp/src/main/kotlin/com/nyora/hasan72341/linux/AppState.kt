@@ -66,7 +66,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -100,6 +102,7 @@ class AppState(
     // MUST be declared before init{} (which calls loadPrefs()): property initializers run in
     // source order, so a Json defined lower in the class would be null when loadPrefs() reads it.
     private val prefsJson = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
+    private val appPrefsWriteMutex = Mutex()
 
     // ── Navigation ────────────────────────────────────────────────────────────
     var destination by mutableStateOf(NavDest.HOME)
@@ -132,6 +135,30 @@ class AppState(
     var catalogLoading   by mutableStateOf(false)
     var catalogSearch    by mutableStateOf("")
     var catalogLang      by mutableStateOf("all")
+    private var cataloguePreferenceState = CataloguePreferenceState(DataDrivenCatalogue.DEFAULT_URL)
+    private var catalogueUrlDraft by mutableStateOf(cataloguePreferenceState.draftUrl)
+    var dataDrivenCatalogueUrl: String
+        get() = catalogueUrlDraft
+        set(value) {
+            catalogueUrlDraft = value
+            cataloguePreferenceState.editDraft(value)
+        }
+    var catalogueUpdating by mutableStateOf(false)
+        private set
+    var catalogueError by mutableStateOf<String?>(null)
+    private val catalogueApplySession by lazy {
+        CatalogueApplySession(
+            applyCatalogue = { requestedUrl ->
+                CatalogueApplyWorkflow(
+                    replaceCatalogue = { url -> http.replaceCatalogue(url) },
+                    persistUrl = { url -> persistDataDrivenCatalogueUrl(url) },
+                    reloadSources = { reloadSourcesNow() },
+                    reloadCatalogue = { reloadCatalogueNow() },
+                ).apply(requestedUrl)
+            },
+            onUpdatingChanged = { catalogueUpdating = it },
+        )
+    }
 
     // ── Global Search ─────────────────────────────────────────────────────────
     var globalQuery       by mutableStateOf("")
@@ -456,6 +483,7 @@ class AppState(
         loadTrackerLinks()
         showWelcome = !onboardedMarker().exists()
         loadSources()
+        loadCatalog()
         refreshLibrary()
     }
 
@@ -471,18 +499,55 @@ class AppState(
 
     fun loadSources() {
         scope.launch {
-            sources = withContext(Dispatchers.IO) { facade.listSources() }
+            runCatching { reloadSourcesNow() }
+                .onFailure { showStatus("Source load failed: ${it.message}") }
         }
     }
 
     fun loadCatalog() {
         catalogLoading = true
         scope.launch {
-            runCatching {
-                val body = http.get("/sources/catalog")
-                catalogEntries = http.parse<CatalogResponse>(body).entries
-            }.onFailure { showStatus("Catalog load failed: ${it.message}") }
+            runCatching { reloadCatalogueNow() }
+                .onFailure { showStatus("Catalog load failed: ${it.message}") }
             catalogLoading = false
+        }
+    }
+
+    private suspend fun reloadSourcesNow() {
+        sources = withContext(Dispatchers.IO) { facade.listSources() }
+    }
+
+    private suspend fun reloadCatalogueNow() {
+        val body = http.get("/sources/catalog")
+        catalogEntries = http.parse<CatalogResponse>(body).entries
+    }
+
+    fun applyDataDrivenCatalogue() {
+        if (!catalogueApplySession.tryBegin()) return
+        catalogueError = null
+        val requestedUrl = dataDrivenCatalogueUrl
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                when (val result = catalogueApplySession.runStarted(requestedUrl)) {
+                    is CatalogueApplyResult.Rejected -> catalogueError = result.message
+                    is CatalogueApplyResult.Applied -> {
+                        dataDrivenCatalogueUrl = result.url
+                        showStatus("DataDriven catalogue updated.")
+                    }
+                    is CatalogueApplyResult.SavedRefreshIncomplete -> {
+                        dataDrivenCatalogueUrl = result.url
+                        catalogueError = result.message
+                    }
+                    is CatalogueApplyResult.AcceptedPersistenceFailed -> {
+                        dataDrivenCatalogueUrl = result.url
+                        catalogueError = result.message
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                catalogueError = "Catalogue update failed unexpectedly: ${error.message ?: "Unknown error"}"
+            }
         }
     }
 
@@ -499,29 +564,16 @@ class AppState(
         }
     }
 
-    /**
-     * Seed the installed shelf from the onboarding / preferences step: install
-     * every catalog [ids] entry that isn't already installed, in one coroutine,
-     * then refresh once. Best-effort — a failed install is skipped so one bad
-     * source can't abort the whole seed. Never leaves the shelf empty because the
-     * caller falls back to the 18+-only set when the language filter matches none.
-     */
     fun seedSources(ids: List<String>) {
-        if (ids.isEmpty()) return
         scope.launch {
-            val alreadyInstalled = sources.filter { it.isInstalled }.map { it.id }.toSet()
-            val todo = ids.filter { it !in alreadyInstalled }
-            withContext(Dispatchers.IO) {
-                todo.forEach { id ->
-                    runCatching { http.post("/sources/install?id=${URLEncoder.encode(id, "UTF-8")}") }
-                }
-            }
-            loadSources()
-            val want = ids.toSet()
-            catalogEntries = catalogEntries.map {
-                if (it.id in want) it.copy(isInstalled = true) else it
-            }
-            if (todo.isNotEmpty()) showStatus("Added ${todo.size} source${if (todo.size == 1) "" else "s"}.")
+            runCatching {
+                http.setInstalledSources(ids)
+                val sourceRefresh = runCatching { reloadSourcesNow() }
+                val catalogueRefresh = runCatching { reloadCatalogueNow() }
+                sourceRefresh.getOrThrow()
+                catalogueRefresh.getOrThrow()
+                showStatus("Source selection updated.")
+            }.onFailure { showStatus("Source selection failed: ${it.message}") }
         }
     }
 
@@ -1812,6 +1864,11 @@ class AppState(
             confirmBeforeQuit    = dto.confirmBeforeQuit
             // Advanced
             appLocale            = dto.appLocale
+            val persistedCatalogueUrl =
+                DataDrivenCatalogue.validatedUrl(dto.dataDrivenCatalogueUrl)
+                    ?: DataDrivenCatalogue.DEFAULT_URL
+            cataloguePreferenceState = CataloguePreferenceState(persistedCatalogueUrl)
+            catalogueUrlDraft = persistedCatalogueUrl
             // Appearance / lists
             showUnreadBadge      = dto.showUnreadBadge
             quickFilters         = dto.quickFilters
@@ -1850,78 +1907,102 @@ class AppState(
     }
 
     private fun savePrefs() {
-        scope.launch(Dispatchers.IO) {
+        val dto = currentAppPrefs()
+        scope.launch {
             runCatching {
-                val dir = configDir()
-                if (!dir.exists()) dir.mkdirs()
-                val dto = AppPrefs(
-                    appearance = appearance.name,
-                    accent = accent.name,
-                    anilistToken = anilistToken,
-                    syncToken = syncToken,
-                    syncServerUrl = syncServerUrl,
-                    // Reader
-                    defaultReaderMode = defaultReaderMode.name,
-                    autoDetectReaderMode = autoDetectReaderMode,
-                    readerBackground = readerBackground,
-                    showZoomButtons = showZoomButtons,
-                    twoPageLandscape = twoPageLandscape,
-                    webtoonSidePadding = webtoonSidePadding,
-                    autoHideControls = autoHideControls,
-                    autoScrollLevel = autoScrollLevel,
-                    keepScreenOn = keepScreenOn,
-                    descriptionCollapse = descriptionCollapse,
-                    gridSize = gridSize,
-                    // Library / History
-                    historyRetentionDays = historyRetentionDays,
-                    groupHistoryByDate = groupHistoryByDate,
-                    historySortOrder = historySortOrder,
-                    hideNsfwSources = hideNsfwSources,
-                    // Translation
-                    instantTranslate = instantTranslate,
-                    byokBaseUrl = byokBaseUrl,
-                    byokModel = byokModel,
-                    // Privacy
-                    incognito = incognito,
-                    confirmBeforeQuit = confirmBeforeQuit,
-                    // Advanced
-                    appLocale = appLocale,
-                    // Appearance / lists
-                    showUnreadBadge = showUnreadBadge,
-                    quickFilters = quickFilters,
-                    progressIndicator = progressIndicator,
-                    pagesThumbnailTab = pagesThumbnailTab,
-                    sidebarLabels = sidebarLabels,
-                    // Reader extras
-                    prefetchEnabled = prefetchEnabled,
-                    showPageNumbers = showPageNumbers,
-                    nsfwFilter = nsfwFilter,
-                    noNsfwHistory = noNsfwHistory,
-                    readerScaleMode = readerScaleMode,
-                    readerRtl = readerRtl,
-                    webtoonZoom = webtoonZoom,
-                    webtoonZoomOut = webtoonZoomOut,
-                    webtoonGaps = webtoonGaps,
-                    tapZones = tapZones,
-                    tapZonesLtr = tapZonesLtr,
-                    invertNavigation = invertNavigation,
-                    // Translation extras
-                    translateEnabled = translateEnabled,
-                    translateTarget = translateTarget,
-                    translateLangs = translateLangs,
-                    translationResponseScale = translationResponseScale,
-                    translationTier = translationTier,
-                    debugHud = debugHud,
-                    // Notifications
-                    newChapterNotifications = newChapterNotifications,
-                    // Downloads
-                    maxConcurrentDownloads = maxConcurrentDownloads,
-                    downloadFormat = downloadFormat,
-                )
-                prefsFile().writeText(prefsJson.encodeToString(AppPrefs.serializer(), dto))
+                appPrefsWriteMutex.withLock {
+                    val persistedUrl = cataloguePreferenceState.urlForPreferenceSnapshot()
+                    withContext(Dispatchers.IO) {
+                        writeAppPrefsFile(dto.copy(dataDrivenCatalogueUrl = persistedUrl))
+                    }
+                }
             }
         }
     }
+
+    private suspend fun persistDataDrivenCatalogueUrl(url: String) {
+        dataDrivenCatalogueUrl = url
+        appPrefsWriteMutex.withLock {
+            cataloguePreferenceState.persistAccepted(url) { acceptedUrl ->
+                val dto = currentAppPrefs(dataDrivenCatalogueUrl = acceptedUrl)
+                withContext(Dispatchers.IO) { writeAppPrefsFile(dto) }
+            }
+        }
+    }
+
+    private fun writeAppPrefsFile(dto: AppPrefs) {
+        val dir = configDir()
+        if (!dir.exists()) dir.mkdirs()
+        prefsFile().writeText(prefsJson.encodeToString(AppPrefs.serializer(), dto))
+    }
+
+    private fun currentAppPrefs(
+        dataDrivenCatalogueUrl: String = cataloguePreferenceState.urlForPreferenceSnapshot(),
+    ) = AppPrefs(
+        appearance = appearance.name,
+        accent = accent.name,
+        anilistToken = anilistToken,
+        syncToken = syncToken,
+        syncServerUrl = syncServerUrl,
+        // Reader
+        defaultReaderMode = defaultReaderMode.name,
+        autoDetectReaderMode = autoDetectReaderMode,
+        readerBackground = readerBackground,
+        showZoomButtons = showZoomButtons,
+        twoPageLandscape = twoPageLandscape,
+        webtoonSidePadding = webtoonSidePadding,
+        autoHideControls = autoHideControls,
+        autoScrollLevel = autoScrollLevel,
+        keepScreenOn = keepScreenOn,
+        descriptionCollapse = descriptionCollapse,
+        gridSize = gridSize,
+        // Library / History
+        historyRetentionDays = historyRetentionDays,
+        groupHistoryByDate = groupHistoryByDate,
+        historySortOrder = historySortOrder,
+        hideNsfwSources = hideNsfwSources,
+        // Translation
+        instantTranslate = instantTranslate,
+        byokBaseUrl = byokBaseUrl,
+        byokModel = byokModel,
+        // Privacy
+        incognito = incognito,
+        confirmBeforeQuit = confirmBeforeQuit,
+        // Advanced
+        appLocale = appLocale,
+        dataDrivenCatalogueUrl = dataDrivenCatalogueUrl,
+        // Appearance / lists
+        showUnreadBadge = showUnreadBadge,
+        quickFilters = quickFilters,
+        progressIndicator = progressIndicator,
+        pagesThumbnailTab = pagesThumbnailTab,
+        sidebarLabels = sidebarLabels,
+        // Reader extras
+        prefetchEnabled = prefetchEnabled,
+        showPageNumbers = showPageNumbers,
+        nsfwFilter = nsfwFilter,
+        noNsfwHistory = noNsfwHistory,
+        readerScaleMode = readerScaleMode,
+        readerRtl = readerRtl,
+        webtoonZoom = webtoonZoom,
+        webtoonZoomOut = webtoonZoomOut,
+        webtoonGaps = webtoonGaps,
+        tapZones = tapZones,
+        tapZonesLtr = tapZonesLtr,
+        invertNavigation = invertNavigation,
+        // Translation extras
+        translateEnabled = translateEnabled,
+        translateTarget = translateTarget,
+        translateLangs = translateLangs,
+        translationResponseScale = translationResponseScale,
+        translationTier = translationTier,
+        debugHud = debugHud,
+        // Notifications
+        newChapterNotifications = newChapterNotifications,
+        // Downloads
+        maxConcurrentDownloads = maxConcurrentDownloads,
+        downloadFormat = downloadFormat,
+    )
 
     // ── Stats ───────────────────────────────────────────────────────────────────
 
@@ -2454,6 +2535,7 @@ class AppState(
         val confirmBeforeQuit: Boolean = false,
         // Advanced
         val appLocale: String = "auto",
+        val dataDrivenCatalogueUrl: String = DataDrivenCatalogue.DEFAULT_URL,
         // Appearance / lists
         val showUnreadBadge: Boolean = true,
         val quickFilters: Boolean = true,

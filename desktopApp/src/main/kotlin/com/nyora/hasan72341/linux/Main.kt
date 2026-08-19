@@ -20,10 +20,6 @@ import com.nyora.linux.ui.App
 import com.nyora.hasan72341.shared.HelperMain
 import com.nyora.hasan72341.shared.scrobbling.DesktopOAuthCallbacks
 import com.nyora.hasan72341.shared.scrobbling.DesktopUrlScheme
-import com.nyora.hasan72341.shared.data.ExtensionInstaller
-import com.nyora.hasan72341.shared.data.SourceCatalogClient
-import com.nyora.hasan72341.shared.proxy.NyoraRestServer
-import com.nyora.hasan72341.shared.reader.PageImageLoader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.nio.file.Files
@@ -93,25 +89,16 @@ fun main(args: Array<String>) {
     // the rest. Best-effort + idempotent — never blocks launch.
     ensureLinuxDesktopEntry()
 
-    // Bootstrap the shared logic: DB, migrations, Supabase sync, and network config.
-    // This ensures parity with the mac helper and deployable web targets.
+    // Bootstrap the shared DataDriven runtime: DB, migrations, sync, and networking.
+    // Every helper entry point uses this same supported startup path.
     val boot = HelperMain.bootstrap()
-    val facade = boot.facade
-    val networkConfig = boot.networkConfig
 
     // Start the REST server in-process. The image proxy endpoint requires it,
     // and keeping the same HTTP surface means future CLI / remote clients work too.
-    val server = NyoraRestServer(
-        facade = facade,
-        catalog = SourceCatalogClient(networkConfig = networkConfig),
-        installer = ExtensionInstaller(networkConfig = networkConfig),
-        pageLoader = PageImageLoader(networkConfig = networkConfig),
-        downloads = boot.downloads,
-        networkConfig = networkConfig,
-    )
+    val server = HelperMain.createServer(boot)
     val baseUrl = server.start()
 
-    val appState = AppState(facade = facade, imageBaseUrl = baseUrl)
+    val appState = AppState(facade = boot.facade, imageBaseUrl = baseUrl)
 
     Runtime.getRuntime().addShutdownHook(Thread { server.stop() })
 

@@ -392,9 +392,7 @@ private fun PreferencesStage(
     // Selected language codes; empty ⇒ all languages (mirrors the web onboarding).
     val selectedLangs = remember { mutableStateListOf<String>() }
 
-    // Ensure the catalog is loaded before the language selector renders. loadCatalog
-    // no-ops (empty) when no source repository is active — the stage then degrades to
-    // just the 18+ toggle and the user can still finish (defaults preserved).
+    // Ensure the bundled catalogue is ready before the language selector renders.
     LaunchedEffect(Unit) {
         if (state.catalogEntries.isEmpty() && !state.catalogLoading) state.loadCatalog()
     }
@@ -429,6 +427,54 @@ private fun PreferencesStage(
             lineHeight = 21.sp,
         )
         Spacer(Modifier.height(28.dp))
+
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .glassCard(shape = RoundedCornerShape(18.dp), fill = NyoraTokens.surface1)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("DATADRIVEN CATALOGUE", color = NyoraTokens.onSurfaceFaint, fontSize = 11.sp,
+                fontWeight = FontWeight.Medium, letterSpacing = 1.5.sp)
+            Text(
+                "Bundled sources are ready now. You can optionally update them from another HTTPS catalogue.",
+                color = NyoraTokens.onSurfaceFaint,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+            OutlinedTextField(
+                value = state.dataDrivenCatalogueUrl,
+                onValueChange = {
+                    state.dataDrivenCatalogueUrl = it
+                    state.catalogueError = null
+                },
+                label = { Text("Catalogue URL") },
+                singleLine = true,
+                enabled = !state.catalogueUpdating,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            state.catalogueError?.let { error ->
+                Text(error, color = androidx.compose.material3.MaterialTheme.colorScheme.error, fontSize = 12.sp)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.catalogueUpdating) {
+                    CircularProgressIndicator(color = accent, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                }
+                Button(
+                    onClick = { state.applyDataDrivenCatalogue() },
+                    enabled = !state.catalogueUpdating,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
+                ) {
+                    Text(if (state.catalogueUpdating) "Updating…" else "Update")
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
 
         // 18+ toggle row
         Row(
