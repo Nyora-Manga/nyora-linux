@@ -2408,9 +2408,9 @@ class AppState(
         }
     }
 
-    fun cloudSignIn(email: String, password: String) = cloudAuth("/supabase/signin", email, password)
+    fun cloudSignIn(email: String, password: String) = cloudAuth("/nyorasync/signin", email, password)
 
-    fun cloudRegister(email: String, password: String) = cloudAuth("/supabase/register", email, password)
+    fun cloudRegister(email: String, password: String) = cloudAuth("/nyorasync/register", email, password)
 
     private fun cloudAuth(path: String, email: String, password: String) {
         if (cloudSyncBusy) return
@@ -2428,7 +2428,7 @@ class AppState(
                 requireSupabaseOk(http.post("$path$q"), "Sign-in failed")
 
                 val hasLocalData = prefsJson.decodeFromString<SupabaseLocalDataResponse>(
-                    http.get("/supabase/has-local-data"),
+                    http.get("/nyorasync/has-local-data"),
                 ).hasLocalData
                 if (hasLocalData) {
                     // Local data present — let the user choose (Mac parity).
@@ -2439,7 +2439,7 @@ class AppState(
                     return@launch
                 }
                 showStatus("Restoring your library...")
-                requireSupabaseOk(http.post("/supabase/restore-from-cloud"), "Nyora Sync restore failed")
+                requireSupabaseOk(http.post("/nyorasync/restore-from-cloud"), "Nyora Sync restore failed")
                 refreshLibrary()
                 cloudSyncStatus = fetchCloudSyncStatus()
                 showStatus("Nyora Sync ready.")
@@ -2459,7 +2459,7 @@ class AppState(
             cloudSyncBusy = true
             runCatching {
                 showStatus(if (replace) "Restoring your cloud library…" else "Merging your libraries…")
-                val path = if (replace) "/supabase/restore-from-cloud" else "/supabase/sync"
+                val path = if (replace) "/nyorasync/restore-from-cloud" else "/nyorasync/sync"
                 requireSupabaseOk(http.post(path), "Nyora Sync failed")
                 refreshLibrary()
                 cloudSyncStatus = fetchCloudSyncStatus()
@@ -2474,7 +2474,7 @@ class AppState(
         scope.launch {
             cloudSyncBusy = true
             runCatching {
-                requireSupabaseOk(http.post("/supabase/sync"), "Nyora Sync failed")
+                requireSupabaseOk(http.post("/nyorasync/sync"), "Nyora Sync failed")
                 refreshLibrary()
                 cloudSyncStatus = fetchCloudSyncStatus()
                 showStatus("Nyora Sync complete.")
@@ -2488,7 +2488,7 @@ class AppState(
         scope.launch {
             cloudSyncBusy = true
             runCatching {
-                requireSupabaseOk(http.post("/supabase/restore-from-cloud"), "Nyora Sync restore failed")
+                requireSupabaseOk(http.post("/nyorasync/restore-from-cloud"), "Nyora Sync restore failed")
                 refreshLibrary()
                 cloudSyncStatus = fetchCloudSyncStatus()
                 showStatus("Nyora Sync library restored.")
@@ -2502,7 +2502,7 @@ class AppState(
         scope.launch {
             cloudSyncBusy = true
             runCatching {
-                requireSupabaseOk(http.post("/supabase/signout"), "Nyora Sync sign-out failed")
+                requireSupabaseOk(http.post("/nyorasync/signout"), "Nyora Sync sign-out failed")
                 cloudSyncStatus = fetchCloudSyncStatus()
                 showStatus("Signed out of Nyora Sync.")
             }.onFailure { showStatus("Nyora Sync sign-out failed: ${it.message}") }
@@ -2511,7 +2511,7 @@ class AppState(
     }
 
     private suspend fun fetchCloudSyncStatus(): SupabaseStatusResponse =
-        prefsJson.decodeFromString(http.get("/supabase/status"))
+        prefsJson.decodeFromString(http.get("/nyorasync/status"))
 
     fun refreshOtaStatus() {
         scope.launch {
